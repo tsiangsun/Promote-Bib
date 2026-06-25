@@ -1,0 +1,75 @@
+<vbox
+  id="promote-bib-preferences"
+  xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
+  xmlns:html="http://www.w3.org/1999/xhtml"
+  flex="1"
+  style="padding: 16px 28px 16px 16px; max-width: 960px; box-sizing: border-box;">
+
+  <html:h2 style="margin-top: 0;">General Settings</html:h2>
+
+  <html:div style="
+    display: grid;
+    grid-template-columns: 160px minmax(360px, 1fr);
+    gap: 10px 12px;
+    align-items: center;
+    max-width: 920px;
+    box-sizing: border-box;
+    padding-right: 8px;">
+
+    <html:label for="promote-bib-qdbib">Master bib file full path</html:label>
+    <html:input
+      id="promote-bib-qdbib"
+      type="text"
+      style="width: 100%; box-sizing: border-box;" />
+
+    <html:label for="promote-bib-zoterofiles">ZoteroFiles root</html:label>
+    <html:input
+      id="promote-bib-zoterofiles"
+      type="text"
+      style="width: 100%; box-sizing: border-box;" />
+
+    <html:label for="promote-bib-references">References root</html:label>
+    <html:input
+      id="promote-bib-references"
+      type="text"
+      style="width: 100%; box-sizing: border-box;" />
+
+    <html:label for="promote-bib-md-template">Markdown note template</html:label>
+    <html:input
+      id="promote-bib-md-template"
+      type="text"
+      style="width: 100%; box-sizing: border-box;" />
+
+    <html:label for="promote-bib-journals">Journal abbreviations</html:label>
+    <html:input
+      id="promote-bib-journals"
+      type="text"
+      style="width: 100%; box-sizing: border-box;" />
+
+    <html:div></html:div>
+    <html:label style="display: flex; align-items: center; gap: 8px;">
+      <html:input
+        id="promote-bib-create-md"
+        type="checkbox" />
+      <html:span>Create reference note in Markdown format.</html:span>
+    </html:label>
+  </html:div>
+
+  <html:p style="margin-top: 14px; opacity: 0.8;">
+    Paths are local filesystem paths. The master bib file is the formal citation-key authority.
+  </html:p>
+
+  <html:div style="margin-top: 16px;">
+    <html:button
+      id="promote-bib-save-button"
+      type="button"
+      onclick="PromoteBibPreferences.save();">
+      Save
+    </html:button>
+
+    <html:div
+      id="promote-bib-save-status"
+      style="margin-top: 10px; min-height: 1.4em;">
+    </html:div>
+  </html:div>
+</vbox>
