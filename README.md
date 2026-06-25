@@ -6,6 +6,19 @@ The plugin keeps Zotero, a master BibTeX database, and Markdown reference notes 
 
 ---
 
+## Installation
+
+Download the latest release:
+
+[https://github.com/tsiangsun/promote-bib/releases/latest](https://github.com/tsiangsun/promote-bib/releases/latest)
+
+In Zotero, open:
+
+Tools → Add-ons → Install Add-on From File
+
+Then select `promote-bib.xpi`.
+
+
 ## Workflow
 
 1. Select one or more regular Zotero items.
@@ -58,8 +71,7 @@ Enable:
 
 If enabled, a Markdown template must be provided before saving the settings.
 
-The generated note follows the same rendering logic as
-`create_reference_note.py`, including
+The generated note will include the following information:
 
 - YAML frontmatter
 - template-controlled field order
