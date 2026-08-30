@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Promote-Bib",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Promote Zotero items to BibTeX file and Markdown reference notes.",
   "homepage_url": "https://github.com/tsiangsun/promote-bib",
   "author": "Xiang Sun",
@@ -11,7 +11,7 @@
   },
   "applications": {
     "zotero": {
-      "id": "promote-bib@tsiangsun",
+      "id": "promote-bib@literaturevault.com",
       "update_url": "https://raw.githubusercontent.com/tsiangsun/promote-bib/main/update.json",
       "strict_min_version": "6.999",
       "strict_max_version": "10.*"

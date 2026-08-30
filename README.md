@@ -1,23 +1,10 @@
 # Promote-Bib
 
-Promote-Bib is a Zotero plugin for promoting selected Zotero items into a project BibTeX file and reference Markdown notes library.
+Promote-Bib is a Zotero plugin for promoting selected Zotero items into a project BibTeX file and LiteratureVault Markdown reference library.
 
 The plugin keeps Zotero, a master BibTeX database, and Markdown reference notes synchronized in a single workflow.
 
 ---
-
-## Installation
-
-Download the latest release:
-
-[https://github.com/tsiangsun/promote-bib/releases/latest](https://github.com/tsiangsun/promote-bib/releases/latest)
-
-In Zotero, open:
-
-Tools → Add-ons → Install Add-on From File
-
-Then select `promote-bib.xpi`.
-
 
 ## Workflow
 
@@ -71,7 +58,8 @@ Enable:
 
 If enabled, a Markdown template must be provided before saving the settings.
 
-The generated note will include the following information:
+The generated note follows the same rendering logic as
+`create_reference_note.py`, including
 
 - YAML frontmatter
 - template-controlled field order

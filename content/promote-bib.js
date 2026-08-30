@@ -157,6 +157,7 @@ var PromoteBib = (() => {
     if (!config.qdBibPath) missing.push("Master bib file path");
     if (!config.referencesRoot) missing.push("References root");
     if (!config.zoteroFilesRoot) missing.push("ZoteroFiles root");
+    if (!config.journalAbbreviationsPath) missing.push("Journal abbreviations");
     if (config.createMarkdownNote && !config.mdTemplatePath) {
       missing.push("Reference note Markdown template");
     }
@@ -166,20 +167,21 @@ var PromoteBib = (() => {
   async function promoteItems(items, config, apply) {
     const qdText = await readText(config.qdBibPath);
     const entries = parseBibEntries(qdText);
+    const journalAliases = await loadJournalAliases(config.journalAbbreviationsPath);
     const usedKeys = new Set(entries.map(entry => entry.key));
     const plans = [];
 
     for (const item of items) {
       const meta = await itemMetadata(item, config);
-      const duplicate = duplicateMatch(meta, entries);
+      const duplicate = duplicateMatch(meta, entries, journalAliases);
       const status = duplicate ? "existing" : "new";
       const bibKey = duplicate ? duplicate.key : nextBibKey(meta, usedKeys);
       const bibEntry = duplicate ? "" : buildBibEntry(meta, bibKey);
-      plans.push({ item, meta, duplicate, status, bibKey, bibEntry });
+      const updatePlan = duplicate ? articleUpdatePlan(meta, duplicate) : null;
+      plans.push({ item, meta, duplicate, status, bibKey, bibEntry, updatePlan });
     }
 
     const stdout = formatPlan(plans, config, apply);
-    await writeNewBibEntries(config.qdBibPath, plans);
 
     if (apply) {
       await applyPlans(plans, config, qdText);
@@ -193,7 +195,10 @@ var PromoteBib = (() => {
       firstName: creator.firstName || "",
       lastName: creator.lastName || creator.name || "",
       fieldMode: creator.fieldMode || 0,
+      creatorType: creatorTypeName(creator),
     }));
+    const authors = creators.filter(creator => creator.creatorType === "author");
+    const editors = creators.filter(creator => creator.creatorType === "editor");
     const title = item.getField("title") || "";
     const date = item.getField("date") || "";
     const year = ((date.match(/\b(18|19|20|21)\d{2}\b/) || [])[0]) || "";
@@ -216,9 +221,17 @@ var PromoteBib = (() => {
       citationKey,
       title,
       creators,
-      firstAuthor: creators[0]?.lastName || "NoAuthor",
+      authors,
+      editors,
+      firstAuthor: authors[0]?.lastName || creators[0]?.lastName || "NoAuthor",
       year,
       journal,
+      bookTitle: item.getField("bookTitle") || "",
+      chapter: item.getField("section") || "",
+      publisher: item.getField("publisher") || "",
+      address: item.getField("place") || "",
+      isbn: item.getField("ISBN") || "",
+      edition: item.getField("edition") || "",
       volume,
       number,
       pages,
@@ -272,6 +285,14 @@ var PromoteBib = (() => {
     return match ? match[1].trim() : "";
   }
 
+  function creatorTypeName(creator) {
+    if (creator.creatorType) return creator.creatorType;
+    if (creator.creatorTypeID === 8 || creator.creatorTypeID === "8") return "author";
+    if (creator.creatorTypeID === 10 || creator.creatorTypeID === "10") return "editor";
+    if (creator.creatorTypeID === 13 || creator.creatorTypeID === "13") return "bookAuthor";
+    return "author";
+  }
+
   function parseBibEntries(text) {
     const entries = [];
     const re = /@(\w+)\s*\{\s*([^,\s]+)\s*,([\s\S]*?)\n\}/g;
@@ -280,6 +301,10 @@ var PromoteBib = (() => {
       entries.push({
         type: match[1],
         key: match[2],
+        start: match.index,
+        end: re.lastIndex,
+        text: match[0],
+        body: match[3],
         fields: parseBibFields(match[3]),
       });
     }
@@ -300,7 +325,63 @@ var PromoteBib = (() => {
     return String(value || "").replace(/^\{+|\}+$/g, "").replace(/\s+/g, " ").trim();
   }
 
-  function duplicateMatch(meta, entries) {
+  async function loadJournalAliases(path) {
+    const text = await readText(path);
+    const aliases = {};
+    for (const block of String(text || "").split(/\n(?=\s*-\s+abbreviation:)/)) {
+      const abbreviation = (block.match(/abbreviation:\s*["']([^"']+)["']/) || [])[1];
+      if (!abbreviation) continue;
+      registerJournalAlias(aliases, abbreviation, abbreviation);
+
+      const macroText = (block.match(/bib_macros:\s*\[([\s\S]*?)\]/) || [])[1];
+      if (macroText) {
+        for (const macro of parseBracketValues(macroText)) {
+          registerJournalAlias(aliases, macro, abbreviation);
+        }
+      }
+
+      const namesText = (block.match(/names:\s*\[([\s\S]*?)\]/) || [])[1];
+      if (namesText) {
+        for (const name of parseBracketValues(namesText)) {
+          registerJournalAlias(aliases, name, abbreviation);
+        }
+      }
+    }
+    return aliases;
+  }
+
+  function parseBracketValues(raw) {
+    const quoted = [...String(raw || "").matchAll(/"([^"]+)"/g)].map(match => match[1]);
+    if (quoted.length) return quoted;
+    return String(raw || "").split(",").map(value => value.trim().replace(/^[{}"']+|[{}"']+$/g, "")).filter(Boolean);
+  }
+
+  function registerJournalAlias(aliases, alias, abbreviation) {
+    const raw = cleanJournal(alias);
+    if (!raw) return;
+    aliases[journalLookupKey(raw)] = abbreviation;
+    aliases[normalizeText(raw)] = abbreviation;
+  }
+
+  function mappedJournal(value, aliases) {
+    const raw = cleanJournal(value);
+    if (!raw) return "";
+    return aliases[journalLookupKey(raw)] || aliases[normalizeText(raw)] || "";
+  }
+
+  function comparableJournal(value, aliases) {
+    return normalizeText(mappedJournal(value, aliases) || value);
+  }
+
+  function cleanJournal(value) {
+    return String(value || "").replace(/\\[a-zA-Z]+\{([^{}]*)\}/g, "$1").replace(/^[{}"']+|[{}"']+$/g, "").trim();
+  }
+
+  function journalLookupKey(value) {
+    return String(value || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+  }
+
+  function duplicateMatch(meta, entries, journalAliases) {
     const doi = normalizeID(meta.doi);
     if (doi) {
       const byDOI = entries.find(entry => normalizeID(entry.fields.doi) === doi);
@@ -308,14 +389,33 @@ var PromoteBib = (() => {
     }
     const targetTitle = normalizeTitle(meta.title);
     const targetAuthor = normalizeText(meta.firstAuthor);
-    const targetJournal = normalizeText(meta.journal);
+    const targetJournal = comparableJournal(meta.journal, journalAliases);
     let best = null;
+    let bestYearMismatch = null;
+    let bestJournalMismatch = null;
     for (const entry of entries) {
       if (normalizeText(firstBibAuthor(entry.fields.author)) !== targetAuthor) continue;
-      if (String(entry.fields.year || "") !== String(meta.year || "")) continue;
-      if (normalizeText(entry.fields.journal || "") !== targetJournal) continue;
       const score = similarity(targetTitle, normalizeTitle(entry.fields.title || ""));
-      if (!best || score > best.score) best = { entry, score };
+      const yearMatches = String(entry.fields.year || "") === String(meta.year || "");
+      if (comparableJournal(entry.fields.journal || "", journalAliases) === targetJournal) {
+        if (yearMatches) {
+          if (!best || score > best.score) best = { entry, score };
+        } else if (!bestYearMismatch || score > bestYearMismatch.score) {
+          bestYearMismatch = { entry, score };
+        }
+      } else if (!bestJournalMismatch || score > bestJournalMismatch.score) {
+        bestJournalMismatch = { entry, score };
+      }
+    }
+    if (!best && bestYearMismatch && bestYearMismatch.score >= 0.98) {
+      return bestYearMismatch.entry;
+    }
+    if (!best && bestJournalMismatch && bestJournalMismatch.score >= 0.98) {
+      throw new Error(
+        `Possible duplicate in QD.bib (${bestJournalMismatch.entry.key}) for "${meta.title}", ` +
+        `but journal did not match: Zotero "${meta.journal}" vs QD.bib "${bestJournalMismatch.entry.fields.journal || ""}". ` +
+        "Fix journal_abbreviations.md or the Zotero journal abbreviation before promoting."
+      );
     }
     return best && best.score >= 0.94 ? best.entry : null;
   }
@@ -351,9 +451,19 @@ var PromoteBib = (() => {
   }
 
   function buildBibEntry(meta, bibKey) {
+    if (meta.itemType === "bookSection") {
+      return meta.editors.length ? buildIncollectionEntry(meta, bibKey) : buildInbookEntry(meta, bibKey);
+    }
+    if (meta.itemType === "book") {
+      return buildBookEntry(meta, bibKey);
+    }
+    return buildArticleEntry(meta, bibKey);
+  }
+
+  function buildArticleEntry(meta, bibKey) {
     const fields = [
-      ["author", meta.creators.map(bibName).join(" and "), true],
-      ["title", `{{${titleCase(meta.title)}}}`, false],
+      ["author", bibNames(meta.authors), true],
+      ["title", protectedTitle(meta.title), false],
       ["journal", meta.journal, true],
       ["year", meta.year, true],
       ["volume", meta.volume, true],
@@ -363,7 +473,100 @@ var PromoteBib = (() => {
     if (meta.doi && !citationComplete(meta)) {
       fields.push(["doi", meta.doi, true]);
     }
-    const lines = [`@article{${bibKey},`];
+    return formatBibEntry("article", bibKey, fields);
+  }
+
+  function articleUpdatePlan(meta, entry) {
+    if (!entry || String(entry.type || "").toLowerCase() !== "article") {
+      return null;
+    }
+
+    const fields = entry.fields || {};
+    const changes = [];
+    addFieldChange(changes, "year", fields.year, meta.year);
+    addFieldChange(changes, "volume", fields.volume, meta.volume);
+    addFieldChange(changes, "number", fields.number, meta.number);
+    addFieldChange(changes, "pages", normalizePages(fields.pages || ""), meta.pages);
+
+    const existingDOI = fields.doi || "";
+    const zoteroDOI = meta.doi || "";
+    const completeAfterUpdate = Boolean(
+      (meta.volume || fields.volume) &&
+      (meta.number || fields.number) &&
+      (meta.pages || fields.pages)
+    );
+    const doiMismatch = existingDOI && zoteroDOI && normalizeID(existingDOI) !== normalizeID(zoteroDOI);
+    if (existingDOI && completeAfterUpdate) {
+      changes.push({
+        field: "doi",
+        oldValue: existingDOI,
+        newValue: "",
+        action: "remove",
+        reason: doiMismatch ? "citation info complete; DOI mismatch with Zotero" : "citation info complete",
+      });
+    } else if (doiMismatch) {
+      changes.push({ field: "doi", oldValue: existingDOI, newValue: zoteroDOI, action: "update", reason: "DOI mismatch" });
+    } else if (!existingDOI && zoteroDOI && !completeAfterUpdate) {
+      changes.push({ field: "doi", oldValue: "", newValue: zoteroDOI, action: "add", reason: "citation info incomplete" });
+    }
+
+    return changes.length ? { changes } : null;
+  }
+
+  function addFieldChange(changes, field, oldValue, newValue) {
+    const oldText = String(oldValue || "").trim();
+    const newText = String(newValue || "").trim();
+    if (!newText || oldText === newText) return;
+    changes.push({ field, oldValue: oldText, newValue: newText, action: oldText ? "update" : "add" });
+  }
+
+  function buildIncollectionEntry(meta, bibKey) {
+    const fields = [
+      ["author", bibNames(meta.authors), true],
+      ["title", protectedTitle(meta.title), false],
+      ["editor", bibNames(meta.editors), true],
+      ["booktitle", protectedTitle(meta.bookTitle), false],
+      ["publisher", meta.publisher, true],
+      ["address", meta.address, true],
+      ["pages", meta.pages, true],
+      ["year", meta.year, true],
+      ["isbn", meta.isbn, true],
+      ["doi", meta.doi, true],
+    ];
+    return formatBibEntry("incollection", bibKey, fields);
+  }
+
+  function buildInbookEntry(meta, bibKey) {
+    const fields = [
+      ["author", bibNames(meta.authors), true],
+      ["title", protectedTitle(meta.bookTitle || meta.title), false],
+      ["chapter", meta.chapter || meta.title, true],
+      ["publisher", meta.publisher, true],
+      ["address", meta.address, true],
+      ["pages", meta.pages, true],
+      ["year", meta.year, true],
+      ["isbn", meta.isbn, true],
+      ["doi", meta.doi, true],
+    ];
+    return formatBibEntry("inbook", bibKey, fields);
+  }
+
+  function buildBookEntry(meta, bibKey) {
+    const fields = [
+      ["author", bibNames(meta.authors), true],
+      ["title", protectedTitle(meta.title), false],
+      ["edition", meta.edition, true],
+      ["publisher", meta.publisher, true],
+      ["address", meta.address, true],
+      ["year", meta.year, true],
+      ["volume", meta.volume, true],
+      ["isbn", meta.isbn, true],
+    ];
+    return formatBibEntry("book", bibKey, fields);
+  }
+
+  function formatBibEntry(type, bibKey, fields) {
+    const lines = [`@${type}{${bibKey},`];
     for (const [name, value, brace] of fields) {
       if (!value) continue;
       lines.push(`  ${name} = ${brace ? `{${value}}` : value},`);
@@ -372,8 +575,17 @@ var PromoteBib = (() => {
     return lines.join("\n");
   }
 
+  function protectedTitle(value) {
+    return `{{${titleCase(value)}}}`;
+  }
+
+  function bibNames(creators) {
+    return (creators || []).map(bibName).join(" and ");
+  }
+
   function bibName(creator) {
-    return creator.firstName && creator.lastName ? `${creator.lastName}, ${creator.firstName}` : creator.lastName || creator.firstName;
+    const firstName = formatInitials(creator.firstName);
+    return firstName && creator.lastName ? `${creator.lastName}, ${firstName}` : creator.lastName || firstName;
   }
 
   function formatPlan(plans, config, apply) {
@@ -388,28 +600,60 @@ var PromoteBib = (() => {
         lines.push(`    - BibTeX key: ${plan.bibKey}`);
         lines.push(`    - Title: ${plan.duplicate.fields.title || plan.meta.title}`);
         lines.push(`    - Journal citation: ${existingJournalCitation(plan.duplicate)}`);
+        if (plan.meta.citationKey !== plan.bibKey) {
+          lines.push(`    Apply will sync Zotero citation key: ${plan.meta.citationKey || "(empty)"} -> ${plan.bibKey}`);
+        } else {
+          lines.push("    Zotero citation key is already synchronized.");
+        }
+        if (plan.updatePlan) {
+          lines.push("    BibTeX changes:");
+          for (const change of plan.updatePlan.changes) {
+            const oldValue = change.oldValue ? `"${change.oldValue}"` : "(missing)";
+            const newValue = change.action === "remove" ? "removed" : `"${change.newValue}"`;
+            const reason = change.reason ? ` (${change.reason})` : "";
+            lines.push(`    - ${change.field}: ${oldValue} -> ${newValue}${reason}`);
+          }
+        }
       }
       if (config.createMarkdownNote) {
-        const noteText = `Note: ${referenceNotePath(plan.meta, plan.bibKey)}`;
-        lines.push(`    ${citationComplete(plan.meta) ? "" : "Citation info is not complete, thus DOI is added. "}${noteText}`);
+        if (!citationComplete(plan.meta)) {
+          lines.push("    Citation info is not complete, thus DOI is added.");
+        }
+        lines.push(`    Note: ${referenceNotePath(plan.meta, plan.bibKey)}`);
       } else {
         lines.push("    Markdown reference note creation is disabled.");
       }
       lines.push("");
     });
-    lines.push(apply ? "Applied changes to bib file, Zotero citation keys, and reference notes." : `Dry-run BibTeX output: ${newBibEntriesPath(config.qdBibPath)}`);
+    const hasNewEntries = plans.some(plan => plan.status === "new");
+    const hasEntryUpdates = plans.some(plan => plan.updatePlan);
+    if (apply) {
+      lines.push(
+        hasNewEntries || hasEntryUpdates
+          ? "Applied changes to bib file, Zotero citation keys, and reference notes."
+          : "Applied Zotero citation key/reference note sync. Bib file content was unchanged because all selected references already exist."
+      );
+    } else if (hasNewEntries) {
+      lines.push(`BibTeX entries will be appended to: ${config.qdBibPath}`);
+      for (const plan of plans.filter(plan => plan.status === "new")) {
+        lines.push("");
+        lines.push(plan.bibEntry);
+      }
+    } else if (hasEntryUpdates) {
+      lines.push("BibTeX changes are proposed. Apply will update the bib entry according to Zotero metadata.");
+    } else {
+      lines.push("No BibTeX changes will be made.");
+      lines.push("Apply only to sync Zotero citation keys and reference notes.");
+    }
     return lines.join("\n");
-  }
-
-  async function writeNewBibEntries(qdBibPath, plans) {
-    const entries = plans.filter(plan => plan.status === "new").map(plan => plan.bibEntry);
-    await writeText(newBibEntriesPath(qdBibPath), entries.length ? entries.join("\n\n") + "\n" : "% No new BibTeX entries generated.\n");
   }
 
   async function applyPlans(plans, config, originalQDText) {
     const newEntries = plans.filter(plan => plan.status === "new").map(plan => plan.bibEntry);
-    if (newEntries.length) {
-      await writeText(config.qdBibPath, appendEntries(originalQDText, newEntries));
+    const updatePlans = plans.filter(plan => plan.updatePlan);
+    if (newEntries.length || updatePlans.length) {
+      const updatedText = updateBibEntriesInPlace(originalQDText, updatePlans);
+      await writeText(config.qdBibPath, newEntries.length ? appendEntries(updatedText, newEntries) : refreshUpdatedLine(updatedText));
     }
 
     for (const plan of plans) {
@@ -419,6 +663,50 @@ var PromoteBib = (() => {
         await writeReferenceNote(plan, config);
       }
     }
+  }
+
+  function updateBibEntriesInPlace(text, plans) {
+    let output = String(text || "");
+    for (const plan of [...plans].sort((a, b) => b.duplicate.start - a.duplicate.start)) {
+      const replacement = updatedEntryText(plan.duplicate, plan.updatePlan.changes);
+      output = output.slice(0, plan.duplicate.start) + replacement + output.slice(plan.duplicate.end);
+    }
+    return output;
+  }
+
+  function updatedEntryText(entry, changes) {
+    let text = entry.text;
+    for (const change of changes) {
+      text = applyFieldChange(text, change);
+    }
+    return text;
+  }
+
+  function applyFieldChange(entryText, change) {
+    const fieldPattern = new RegExp(`(^[ \\t]*${escapeRegExp(change.field)}[ \\t]*=[ \\t]*)(?:\\{(?:[^{}]|\\{[^{}]*\\})*\\}|[^,\\n]+)(,?[ \\t]*$)`, "mi");
+    if (change.action === "remove") {
+      return entryText.replace(new RegExp(`^[ \\t]*${escapeRegExp(change.field)}[ \\t]*=[ \\t]*(?:\\{(?:[^{}]|\\{[^{}]*\\})*\\}|[^,\\n]+),?[ \\t]*\\n?`, "mi"), "");
+    }
+    const line = `  ${change.field} = {${change.newValue}},`;
+    if (fieldPattern.test(entryText)) {
+      return entryText.replace(fieldPattern, `$1{${change.newValue}}$2`);
+    }
+    return insertBibField(entryText, line, change.field);
+  }
+
+  function insertBibField(entryText, line, field) {
+    const order = ["author", "title", "journal", "year", "month", "volume", "number", "pages", "doi"];
+    const index = order.indexOf(field);
+    if (index > 0) {
+      for (let i = index - 1; i >= 0; i--) {
+        const anchor = order[i];
+        const pattern = new RegExp(`(^[ \\t]*${escapeRegExp(anchor)}[ \\t]*=.*$,?)`, "mi");
+        if (pattern.test(entryText)) {
+          return entryText.replace(pattern, `$1\n${line}`);
+        }
+      }
+    }
+    return entryText.replace(/\n\}\s*$/, `\n${line}\n}`);
   }
 
   async function setCitationKey(item, key) {
@@ -486,7 +774,7 @@ var PromoteBib = (() => {
 
   function computedReferenceFrontmatter(meta, bibKey) {
     const today = new Date().toISOString().slice(0, 10);
-    const referenceType = meta.itemType === "journalArticle" ? "article" : (meta.itemType || "article");
+    const referenceType = bibReferenceType(meta);
 
     return {
       bib_citation_key: bibKey,
@@ -496,7 +784,7 @@ var PromoteBib = (() => {
       type: "reference",
       reference_type: referenceType,
       title: meta.title,
-      authors: meta.creators.map(c => `${c.firstName} ${c.lastName}`.trim()).filter(Boolean),
+      authors: meta.authors.map(c => `${c.firstName} ${c.lastName}`.trim()).filter(Boolean),
       first_author: meta.firstAuthor || "",
       year: meta.year ? Number(meta.year) : "",
       journal: meta.journal || "",
@@ -526,6 +814,13 @@ var PromoteBib = (() => {
       modified: today,
       last_checked: today,
     };
+  }
+
+  function bibReferenceType(meta) {
+    if (meta.itemType === "journalArticle") return "article";
+    if (meta.itemType === "bookSection") return meta.editors.length ? "incollection" : "inbook";
+    if (meta.itemType === "book") return "book";
+    return meta.itemType || "article";
   }
 
   function referenceAliases(bibKey, citationKey) {
@@ -732,9 +1027,21 @@ var PromoteBib = (() => {
   }
 
   function appendEntries(text, entries) {
+    const body = removeUpdatedLine(text);
+    return `${body}\n\n${entries.join("\n\n")}\n\n\n${updatedLine()}\n`;
+  }
+
+  function refreshUpdatedLine(text) {
+    return `${removeUpdatedLine(text)}\n\n${updatedLine()}\n`;
+  }
+
+  function removeUpdatedLine(text) {
+    return String(text || "").trimEnd().replace(/\n% Updated \d{4}\/\d{1,2}\/\d{1,2} by Xiang Sun\s*$/, "").trimEnd();
+  }
+
+  function updatedLine() {
     const updated = `% Updated ${new Date().getFullYear()}/${new Date().getMonth() + 1}/${new Date().getDate()} by Xiang Sun`;
-    const body = text.trimEnd().replace(/\n% Updated \d{4}\/\d{1,2}\/\d{1,2} by Xiang Sun\s*$/, "").trimEnd();
-    return `${body}\n\n${entries.join("\n\n")}\n\n\n${updated}\n`;
+    return updated;
   }
 
   function citationComplete(meta) {
@@ -743,6 +1050,16 @@ var PromoteBib = (() => {
 
   function journalCitation(meta) {
     const authors = meta.creators.map(c => shortName(c)).join(", ");
+    if (meta.itemType === "bookSection") {
+      const editorText = meta.editors.length ? `ed. ${meta.editors.map(c => shortName(c)).join(", ")}` : "";
+      const container = [meta.bookTitle || meta.title, editorText, meta.publisher].filter(Boolean).join(", ");
+      const pagePart = meta.pages ? `${container ? `${container}, ` : ""}${meta.pages}` : container;
+      return `${[authors, pagePart].filter(Boolean).join(", ")}${meta.year ? ` (${meta.year})` : ""}`;
+    }
+    if (meta.itemType === "book") {
+      const publication = [meta.publisher, meta.address].filter(Boolean).join(", ");
+      return `${[authors, publication].filter(Boolean).join(", ")}${meta.year ? ` (${meta.year})` : ""}`;
+    }
     const venue = [meta.journal, meta.volume].filter(Boolean).join(" ");
     const pagePart = meta.pages ? `${venue}, ${meta.pages}` : venue;
     return `${[authors, pagePart].filter(Boolean).join(", ")}${meta.year ? ` (${meta.year})` : ""}`;
@@ -751,24 +1068,75 @@ var PromoteBib = (() => {
   function existingJournalCitation(entry) {
     const fields = entry.fields;
     const authors = String(fields.author || "").split(" and ").map(abbrevBibName).join(", ");
+    if (entry.type === "incollection") {
+      const container = [fields.booktitle, fields.publisher].filter(Boolean).join(", ");
+      const pagePart = fields.pages ? `${container ? `${container}, ` : ""}${fields.pages}` : container;
+      return `${[authors, pagePart].filter(Boolean).join(", ")}${fields.year ? ` (${fields.year})` : ""}`;
+    }
+    if (entry.type === "inbook") {
+      const container = [fields.title, fields.chapter ? `ch. ${fields.chapter}` : "", fields.publisher].filter(Boolean).join(", ");
+      const pagePart = fields.pages ? `${container ? `${container}, ` : ""}${fields.pages}` : container;
+      return `${[authors, pagePart].filter(Boolean).join(", ")}${fields.year ? ` (${fields.year})` : ""}`;
+    }
+    if (entry.type === "book") {
+      const publication = [fields.publisher, fields.address].filter(Boolean).join(", ");
+      return `${[authors, publication].filter(Boolean).join(", ")}${fields.year ? ` (${fields.year})` : ""}`;
+    }
     const venue = [fields.journal, fields.volume].filter(Boolean).join(" ");
     const pagePart = fields.pages ? `${venue}, ${fields.pages}` : venue;
     return `${[authors, pagePart].filter(Boolean).join(", ")}${fields.year ? ` (${fields.year})` : ""}`;
   }
 
   function shortName(c) {
-    const initials = String(c.firstName || "").split(/\s+/).filter(Boolean).map(p => p[0] + ".").join(" ");
+    const initials = initialsFromFirstName(c.firstName);
     return initials && c.lastName ? `${initials} ${c.lastName}` : c.lastName || c.firstName;
   }
 
   function abbrevBibName(author) {
     const [last, first = ""] = author.includes(",") ? author.split(",", 2).map(s => s.trim()) : [author.trim().split(/\s+/).pop(), ""];
-    const initials = first.split(/\s+/).filter(Boolean).map(p => p[0] + ".").join(" ");
+    const initials = initialsFromFirstName(first);
     return initials ? `${initials} ${last}` : last;
   }
 
+  function formatInitials(value) {
+    const text = String(value || "").trim();
+    if (!text) return "";
+    const tokens = text.split(/\s+/).filter(Boolean);
+    if (tokens.length > 1 && tokens.every(token => /^[A-Za-z]\.?$/.test(token))) {
+      return tokens.map(token => `${token[0]}.`).join(" ");
+    }
+    if (/^(?:[A-Za-z]\.)+[A-Za-z]?\.?$/.test(text)) {
+      return (text.match(/[A-Za-z]/g) || []).map(letter => `${letter}.`).join(" ");
+    }
+    return text;
+  }
+
+  function initialsFromFirstName(value) {
+    const text = String(value || "").trim();
+    if (!text) return "";
+    return formatInitials(text).split(/\s+/).filter(Boolean).map(part => `${part[0]}.`).join(" ");
+  }
+
   function titleCase(value) {
-    return String(value || "").replace(/\w\S*/g, word => word[0].toUpperCase() + word.slice(1).toLowerCase());
+    const smallWords = new Set(["a", "an", "and", "as", "at", "but", "by", "for", "from", "in", "into", "nor", "of", "on", "or", "per", "the", "to", "vs", "via", "with"]);
+    const words = String(value || "").trim().split(/(\s+)/);
+    const wordIndexes = words.map((word, index) => word.trim() ? index : -1).filter(index => index >= 0);
+    const first = wordIndexes[0];
+    const last = wordIndexes[wordIndexes.length - 1];
+    return words.map((word, index) => {
+      if (!word.trim()) return word;
+      const lowered = word.toLowerCase();
+      const stripped = lowered.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, "");
+      if (index !== first && index !== last && smallWords.has(stripped)) return lowered;
+      return word.split("-").map(capitalizeWord).join("-");
+    }).join("");
+  }
+
+  function capitalizeWord(word) {
+    const match = String(word || "").match(/[A-Za-z]/);
+    if (!match) return word;
+    const index = match.index;
+    return word.slice(0, index) + word[index].toUpperCase() + word.slice(index + 1).toLowerCase();
   }
 
   function firstBibAuthor(authorField) {
@@ -777,7 +1145,7 @@ var PromoteBib = (() => {
   }
 
   function normalizePages(value) {
-    return String(value || "").replace(/\s*[-–—]\s*/g, "--").trim();
+    return String(value || "").replace(/\s*[-–—]+\s*/g, "--").trim();
   }
 
   function normalizeID(value) {
@@ -817,10 +1185,6 @@ var PromoteBib = (() => {
     }
     return costs[b.length];
   }
-
-  function newBibEntriesPath(qdBibPath) {
-      return joinPath(parentPath(qdBibPath), "new-bib-entries.bib");
-    }
 
   async function readText(path) {
     return Zotero.File.getContentsAsync(path);

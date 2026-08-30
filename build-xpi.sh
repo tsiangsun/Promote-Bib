@@ -9,5 +9,5 @@ mkdir -p "$dist"
 rm -f "$xpi"
 
 cd "$root"
-zip -r "$xpi" manifest.json bootstrap.js content README.md >/dev/null
+zip -r -X "$xpi" manifest.json bootstrap.js content README.md update.json -x "*.DS_Store" -x "*/.DS_Store" >/dev/null
 echo "$xpi"
